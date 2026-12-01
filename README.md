@@ -21,9 +21,10 @@ rescue services and preparedness.
 1. Creates, the first time, a device *Rymddata &lt;place&gt;* (type `satellite`) per place, with the functions
    *Solinstrålning global / direkt / diffus &lt;place&gt; (satellit)*: type `solar_radiation`, `W/m²`, topics
    `obj/space/<place>/ghi`, `/direct`, `/diffuse`. They show up on the dashboard at once:
-   - the global radiation of every place in one graph, *Solinstrålning global, jämförelse (satellit)*, to compare the
-     places, and as a value widget each;
-   - direct and diffuse in a graph per place.
+   - a graph per kind with every place in it, to compare them: *Solinstrålning global, Tyresö och Hunnebostrand
+     (satellit)*, and the same for *direkt* and *diffus*;
+   - each place in its own colour (`dashboard.color`), the same in all three graphs;
+   - the global radiation also as a value widget per place.
 
    With `FIRMS_KEY`, a device *Rymddata Sverige* with *Brandhärdar i Sverige, per dygn (satellit)*, type `fire_count`,
    topic `obj/space/firms/sweden/count`, as a graph.
