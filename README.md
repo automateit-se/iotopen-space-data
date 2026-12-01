@@ -10,24 +10,30 @@ installation, next to the ground sensors, with the same history, permissions and
 
 | Source | What | Resolution | Key |
 |---|---|---|---|
-| [Open-Meteo Satellite Radiation API](https://open-meteo.com/en/docs/satellite-radiation-api) | global, direct and diffuse solar radiation (W/m²), hourly, for a point | a few km | none |
-| [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) (VIIRS NOAA-20, near real time) | fire hotspots in Sweden the last 24 h: the count, the most intense one in `msg` | 375 m | free `MAP_KEY` (optional) |
+| [Open-Meteo Satellite Radiation API](https://open-meteo.com/en/docs/satellite-radiation-api) | global, direct and diffuse solar radiation (W/m²), hourly, for one or more places; history from about March 2026 | a few km | none |
+| [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) (VIIRS NOAA-20) | fire hotspots in Sweden: the count per day back in time (standard processing, then near real time), and the last 24 h now; the most intense one in `msg` | 375 m | free `MAP_KEY` (optional) |
 
 Solar radiation fits the energy case: the satellite's view next to the site's own solar production. Fire hotspots fit
 rescue services and preparedness.
 
 ## What it does
 
-1. Creates, the first time, a device *Rymddata &lt;place&gt;* (type `satellite`) with the functions:
-   - *Solinstrålning global (satellit)*, *direkt*, *diffus*: type `solar_radiation`, `W/m²`, topics
-     `obj/space/<place>/ghi`, `/direct`, `/diffuse`. Global has `dashboard.widget` = `value`, and all three are in the
-     graph *Solinstrålning &lt;place&gt; (satellit)* (`dashboard.chart`), so they show up on the dashboard at once.
-   - with `FIRMS_KEY`: *Brandhärdar i Sverige, senaste dygnet (satellit)*, type `fire_count`, topic
-     `obj/space/firms/sweden/count`.
-   They are found again by their topics (and the device by `space.place`), so it can run any number of times.
-2. Fills the history: the last `DAYS` days (default 7), and today up to the latest hour the satellites have, each
-   value with its own timestamp. IoT Open keeps past timestamps in the log, so the graph is full at once.
-3. After that only sends hours that IoT Open does not have yet (from the latest value in `/api/v2/status`).
+1. Creates, the first time, a device *Rymddata &lt;place&gt;* (type `satellite`) per place, with the functions
+   *Solinstrålning global / direkt / diffus &lt;place&gt; (satellit)*: type `solar_radiation`, `W/m²`, topics
+   `obj/space/<place>/ghi`, `/direct`, `/diffuse`. They show up on the dashboard at once:
+   - the global radiation of every place in one graph, *Solinstrålning global, jämförelse (satellit)*, to compare the
+     places, and as a value widget each;
+   - direct and diffuse in a graph per place.
+
+   With `FIRMS_KEY`, a device *Rymddata Sverige* with *Brandhärdar i Sverige, per dygn (satellit)*, type `fire_count`,
+   topic `obj/space/firms/sweden/count`, as a graph.
+   They are found again by their topics (and the devices by `space.place`), so it can run any number of times.
+2. Fills the history from `START` (or the last `DAYS` days) up to the latest hour the satellites have, each value with
+   its own timestamp, a month at a time; the fire hotspots one value per day (at 12:00 UTC), five days at a time.
+   IoT Open keeps past timestamps in the log, so the graphs are full at once.
+3. After that only sends what IoT Open does not have yet (from the latest value in `/api/v2/status`); the fire
+   hotspots then as the count of the last 24 h. A dropped connection to a source is tried again three times, and a run
+   that stops half-way is taken up by the next one.
 
 It publishes over MQTT on WebSocket (`wss://<server>/mqtt`, the API key as user and password) as
 `{"value": …, "timestamp": …}` on `<client_id>/<topic>`, and uses the REST API for the device, the functions and
@@ -36,15 +42,17 @@ the latest values.
 ## Run it
 
 ```
-IOT_KEY=<api key> IID=<installation id> PLACE=Jönköping LAT=57.78 LON=14.16 node rymddata.mjs
+IOT_KEY=<api key> IID=<installation id> SITES="Tyresö:59.244:18.229;Hunnebostrand:58.442:11.304" START=2026-06-19 node rymddata.mjs
 ```
 
 | Variable | Default | |
 |---|---|---|
 | `IOT_KEY` | (required) | an IoT Open API key that may create devices and functions and publish in the installation |
 | `IID` | (required) | the installation's id |
-| `PLACE`, `LAT`, `LON` | Jönköping, 57.78, 14.16 | the point for the solar radiation; `PLACE` names the device and the topics |
-| `DAYS` | 7 | days of history the first time (0-30) |
+| `SITES` | | the places, `name:latitude:longitude` separated by `;`; the name names the device and the topics |
+| `PLACE`, `LAT`, `LON` | Jönköping, 57.78, 14.16 | one place, when `SITES` is not set |
+| `START` | | the first day of the history, `YYYY-MM-DD` (Open-Meteo's satellite archive starts about March 2026) |
+| `DAYS` | 7 | days of history when `START` is not set (0-400) |
 | `FIRMS_KEY` | | NASA FIRMS `MAP_KEY`: [ask for one](https://firms.modaps.eosdis.nasa.gov/api/map_key/), it comes by e-mail |
 | `LYNX` | `https://lynx.iotopen.se` | the IoT Open server |
 
@@ -65,6 +73,17 @@ and in root's crontab (`sudo crontab -e`):
 ```
 
 Keep the API key in the env file only (`chmod 600`), never in the repository: `env` and `.env` are ignored by git.
+
+## Tested
+
+Against IoT Open, from midsummer (2026-06-19) to 1 December 2026: 3 873 hourly values per place for Tyresö and
+Hunnebostrand (11 619 with direct and diffuse), and 166 days of fire hotspots in Sweden (3 032 in all, at most 54 on
+16 July). The global radiation per month, in kWh/m²:
+
+| | Jun (from 19th) | Jul | Aug | Sep | Oct | Nov |
+|---|---|---|---|---|---|---|
+| Tyresö | 73 | 167 | 136 | 77 | 33 | 10 |
+| Hunnebostrand | 76 | 190 | 148 | 81 | 40 | 14 |
 
 ## Next steps
 
