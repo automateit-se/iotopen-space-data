@@ -57,7 +57,9 @@ const RADIATION = [
   ['direct_radiation', 'direct', 'direkt'],
   ['diffuse_radiation', 'diffuse', 'diffus'],
 ];
-const COMPARE = 'Solinstrålning global, jämförelse (satellit)';
+// one colour per place (in SITES order), the same in every graph, readable on light and dark backgrounds
+const PLACE_COLORS = ['#f59e0b', '#38bdf8', '#a78bfa', '#4ade80', '#f472b6', '#f87171'];
+const and = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} och ${names.at(-1)}`);
 const FIRE_TOPIC = 'obj/space/firms/sweden/count';
 
 // ---- IoT Open REST -------------------------------------------------------------------------------------------
@@ -89,7 +91,8 @@ async function ensureObjects(places) {
   const devices = await api('GET', `/devicex/${IID}`);
   const fns = await api('GET', `/functionx/${IID}`);
   const want = [];
-  for (const p of places) {
+  const together = and(places.map((p) => p.name));
+  for (const [i, p] of places.entries()) {
     const dev = await device(devices, slug(p.name), { name: `Rymddata ${p.name}`, 'space.source': 'Open-Meteo satellite radiation', latitude: String(p.lat), longitude: String(p.lon) });
     for (const [, key, word] of RADIATION) {
       want.push({
@@ -100,9 +103,10 @@ async function ensureObjects(places) {
           name: `Solinstrålning ${word} ${p.name} (satellit)`,
           unit: 'W/m²',
           format: '%d W/m²',
-          // the global radiation of every place in one graph; direct and diffuse in a graph per place
-          'dashboard.chart': key === 'ghi' ? COMPARE : `Solinstrålning ${p.name}, direkt och diffus (satellit)`,
-          ...(key === 'ghi' ? { 'dashboard.widget': 'value', 'dashboard.icon': 'sun', 'dashboard.color': '#ca8a04' } : {}),
+          // a graph per kind (global, direkt, diffus) with every place in it, each place in its own colour
+          'dashboard.chart': `Solinstrålning ${word}, ${together} (satellit)`,
+          'dashboard.color': PLACE_COLORS[i % PLACE_COLORS.length],
+          ...(key === 'ghi' ? { 'dashboard.widget': 'value', 'dashboard.icon': 'sun' } : {}),
         },
       });
     }
