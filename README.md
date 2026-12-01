@@ -11,10 +11,18 @@ installation, next to the ground sensors, with the same history, permissions and
 | Source | What | Resolution | Key |
 |---|---|---|---|
 | [Open-Meteo Satellite Radiation API](https://open-meteo.com/en/docs/satellite-radiation-api) | global, direct and diffuse solar radiation (W/m²), hourly, for one or more places; history from about March 2026 | a few km | none |
-| [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) (VIIRS NOAA-20) | fire hotspots in Sweden: the count per day back in time (standard processing, then near real time), and the last 24 h now; the most intense one in `msg` | 375 m | free `MAP_KEY` (optional) |
+| [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) (VIIRS NOAA-20) | hot spots in a rectangle over Sweden and parts of its neighbours: the count per day (standard processing, then near real time); the most intense one in `msg` | 375 m | free `MAP_KEY` (optional) |
 
-Solar radiation fits the energy case: the satellite's view next to the site's own solar production. Fire hotspots fit
-rescue services and preparedness.
+Solar radiation fits the energy case: the satellite's view next to the site's own solar production.
+
+### What the hot spots are
+
+A hot spot is a 375 m pixel the satellite sees as much hotter than its surroundings, on a pass by day or by night.
+Most of them are not fires: from midsummer to 1 December, 88 % of the 3 032 came from 24 places seen day after day,
+also in November - steel works, smelters, cement works and a refinery flare, e.g. Torneå (645), Luleå (544), Brahestad
+(349), Oxelösund (309), Rönnskär (183), Slite (138) and Vargön (about 100). A fire gives several pixels, on several
+passes. The rectangle (`10.5,55.0,24.5,69.5`) also takes in northern Finland, parts of Norway, Denmark, the Baltic
+coast and Kaliningrad. So the count is what the satellite sees as hot, not the number of fires in Sweden.
 
 ## What it does
 
@@ -26,14 +34,15 @@ rescue services and preparedness.
    - each place in its own colour (`dashboard.color`), the same in all three graphs;
    - the global radiation also as a value widget per place.
 
-   With `FIRMS_KEY`, a device *Rymddata Sverige* with *Brandhärdar i Sverige, per dygn (satellit)*, type `fire_count`,
-   topic `obj/space/firms/sweden/count`, as a graph.
+   With `FIRMS_KEY`, a device *Rymddata Sverige* with *Heta punkter, Sverige med omnejd, per dygn (satellit)*, type
+   `hotspot_count`, topic `obj/space/firms/hotspots/day`, as a graph. A function on the earlier topic
+   `obj/space/firms/sweden/count` (*Brandhärdar i Sverige*) is moved to the new topic and renamed, keeping its id.
    They are found again by their topics (and the devices by `space.place`), so it can run any number of times.
 2. Fills the history from `START` (or the last `DAYS` days) up to the latest hour the satellites have, each value with
-   its own timestamp, a month at a time; the fire hotspots one value per day (at 12:00 UTC), five days at a time.
+   its own timestamp, a month at a time; the hot spots one value per whole day (at 12:00 UTC), five days at a time.
    IoT Open keeps past timestamps in the log, so the graphs are full at once.
-3. After that only sends what IoT Open does not have yet (from the latest value in `/api/v2/status`); the fire
-   hotspots then as the count of the last 24 h. A dropped connection to a source is tried again three times, and a run
+3. After that only sends what IoT Open does not have yet (from the latest value in `/api/v2/status`); a day's hot
+   spots once, 6 h after the day ended (UTC), when the satellite's passes have reached FIRMS. A dropped connection to a source is tried again three times, and a run
    that stops half-way is taken up by the next one.
 
 It publishes over MQTT on WebSocket (`wss://<server>/mqtt`, the API key as user and password) as
@@ -78,8 +87,8 @@ Keep the API key in the env file only (`chmod 600`), never in the repository: `e
 ## Tested
 
 Against IoT Open, from midsummer (2026-06-19) to 1 December 2026: 3 873 hourly values per place for Tyresö and
-Hunnebostrand (11 619 with direct and diffuse), and 166 days of fire hotspots in Sweden (3 032 in all, at most 54 on
-16 July). The global radiation per month, in kWh/m²:
+Hunnebostrand (11 619 with direct and diffuse), and 165 days of hot spots (3 032 in all, at most 54 on 16 July, 45 of
+them at the steel works and smelters above). The global radiation per month, in kWh/m²:
 
 | | Jun (from 19th) | Jul | Aug | Sep | Oct | Nov |
 |---|---|---|---|---|---|---|
