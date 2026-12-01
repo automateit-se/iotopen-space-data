@@ -3,8 +3,8 @@
 //
 //  - Solinstrålning från vädersatelliter (Open-Meteo Satellite Radiation API, ingen nyckel): global, direkt och
 //    diffus instrålning i W/m², timvis, för en eller flera platser.
-//  - Brandhärdar från NASA FIRMS (VIIRS NOAA-20, 375 m; gratis MAP_KEY): antal härdar i Sverige per dygn bakåt, och
-//    senaste dygnet nu; den intensivaste i msg.
+//  - Heta punkter från NASA FIRMS (VIIRS NOAA-20, 375 m; gratis MAP_KEY): antal per dygn i en rektangel över Sverige
+//    med omnejd, den intensivaste i msg. Mest industri (stålverk, smältverk, cementfabriker), och bränder.
 //
 // Skapar enheter och funktioner i installationen första gången, fyller historiken bakåt (från START, annars DAYS
 // dygn) och publicerar sedan bara nya värden. Kör det varje timme (cron), eller med --loop.
@@ -60,7 +60,17 @@ const RADIATION = [
 // one colour per place (in SITES order), the same in every graph, readable on light and dark backgrounds
 const PLACE_COLORS = ['#f59e0b', '#38bdf8', '#a78bfa', '#4ade80', '#f472b6', '#f87171'];
 const and = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} och ${names.at(-1)}`);
-const FIRE_TOPIC = 'obj/space/firms/sweden/count';
+const HOT_TOPIC = 'obj/space/firms/hotspots/day'; // one value per whole day (UTC), at 12:00
+const OLD_FIRE_TOPIC = 'obj/space/firms/sweden/count'; // before: days, then the last 24 h every hour
+const HOT_META = {
+  name: 'Heta punkter, Sverige med omnejd, per dygn (satellit)',
+  unit: 'st',
+  format: '%d st',
+  description: 'Bildpunkter (375 m) som satelliten ser som mycket varmare än omgivningen, per dygn, i en rektangel över Sverige med delar av grannländerna. Mest stålverk, smältverk och cementfabriker som syns nästan varje dygn; bränder ger flera punkter var.',
+  'dashboard.widget': 'chart',
+  'dashboard.icon': 'signal',
+  'dashboard.color': '#f97316',
+};
 
 // ---- IoT Open REST -------------------------------------------------------------------------------------------
 
@@ -113,7 +123,14 @@ async function ensureObjects(places) {
   }
   if (FIRMS_KEY) {
     const dev = await device(devices, 'sverige', { name: 'Rymddata Sverige', 'space.source': 'NASA FIRMS VIIRS NOAA-20' });
-    want.push({ dev, topic: FIRE_TOPIC, type: 'fire_count', meta: { name: 'Brandhärdar i Sverige, per dygn (satellit)', format: '%d', 'dashboard.widget': 'chart', 'dashboard.icon': 'alert', 'dashboard.color': '#dc2626' } });
+    // the function from before the topic change gets the new topic and name, keeping its id (and the dashboard's widget)
+    const old = fns.find((f) => f.meta?.topic_read === OLD_FIRE_TOPIC);
+    if (old && !fns.some((f) => f.meta?.topic_read === HOT_TOPIC)) {
+      const f = await api('PUT', `/functionx/${IID}/${old.id}`, { ...old, type: 'hotspot_count', meta: { ...old.meta, ...HOT_META, topic_read: HOT_TOPIC } });
+      Object.assign(old, f);
+      console.log(`flyttade funktionen ${f.meta.name} (${f.id}) till ${HOT_TOPIC}`);
+    }
+    want.push({ dev, topic: HOT_TOPIC, type: 'hotspot_count', meta: HOT_META });
   }
   for (const w of want) {
     if (fns.some((f) => f.meta?.topic_read === w.topic)) continue;
@@ -208,7 +225,7 @@ const csvRows = (text) => {
 };
 const strongest = (list) => {
   const top = [...list].sort((a, b) => Number(b.frp) - Number(a.frp))[0];
-  return top ? `Intensivast: ${Number(top.latitude).toFixed(3)}, ${Number(top.longitude).toFixed(3)}, ${top.frp} MW (${top.acq_date} ${top.acq_time} UTC)` : 'Inga härdar';
+  return top ? `Intensivast: ${Number(top.latitude).toFixed(3)}, ${Number(top.longitude).toFixed(3)}, ${top.frp} MW (${top.acq_date} ${top.acq_time} UTC)` : 'Inga heta punkter';
 };
 
 async function firms(source, days, date = '') {
@@ -219,16 +236,17 @@ async function firms(source, days, date = '') {
 }
 
 /**
- * Fire hotspots in Sweden per day from `from` to yesterday (one value per day, at 12:00 UTC), and the last 24 h now.
+ * Hot spots per whole day from `from`, one value per day at 12:00 UTC, so that a day's bar is its count. A day is sent
+ * once, 6 h after it ended (UTC), when the satellite's passes have reached FIRMS.
  * Older days come from the standard processing (SP), recent ones from near real time (NRT), as FIRMS has them.
  */
-async function fires(from, since) {
+export async function hotspots(from, since) {
   const avail = csvRows(await (await get(`https://firms.modaps.eosdis.nasa.gov/api/data_availability/csv/${FIRMS_KEY}/ALL`)).text());
   const range = (id) => avail.find((r) => r.data_id === id);
   const sp = range('VIIRS_NOAA20_SP');
   const nrt = range('VIIRS_NOAA20_NRT');
   const out = [];
-  const yesterday = Math.floor(nowS() / DAY) * DAY - DAY;
+  const yesterday = Math.floor((nowS() - 6 * 3600) / DAY) * DAY - DAY; // the latest whole day, 6 h after its end
   const first = Math.max(from, Math.floor(since / DAY) * DAY + (since ? DAY : 0));
   for (let a = first; a <= yesterday; a += 5 * DAY) {
     const days = Math.min(5, (yesterday - a) / DAY + 1); // FIRMS takes 1-5 days per call
@@ -238,11 +256,9 @@ async function fires(from, since) {
     for (let d = 0; d < days; d++) {
       const day = ymd(a + d * DAY);
       const list = rows.filter((r) => r.acq_date === day);
-      out.push({ topic: FIRE_TOPIC, value: list.length, timestamp: a + d * DAY + DAY / 2, msg: strongest(list) });
+      out.push({ topic: HOT_TOPIC, value: list.length, timestamp: a + d * DAY + DAY / 2, msg: strongest(list) });
     }
   }
-  const now = await firms('VIIRS_NOAA20_NRT', 1);
-  out.push({ topic: FIRE_TOPIC, value: now.length, timestamp: nowS(), msg: `Senaste dygnet. ${strongest(now)}` });
   return out;
 }
 
@@ -267,13 +283,13 @@ async function once() {
     }
     if (FIRMS_KEY) {
       try {
-        const list = await fires(from, since[FIRE_TOPIC] || 0);
+        const list = await hotspots(from, since[HOT_TOPIC] || 0);
         for (const f of list) {
           client.publish(f.topic, f.value, f.timestamp, f.msg);
           await new Promise((r) => setTimeout(r, 5));
         }
         const last = list[list.length - 1];
-        console.log(`brandhärdar i Sverige: ${list.length - 1} dygn bakåt, senaste dygnet ${last.value} (${last.msg})`);
+        console.log(last ? `heta punkter: ${list.length} nya dygn, ${ymd(last.timestamp)} ${last.value} (${last.msg})` : 'heta punkter: inget nytt helt dygn');
       } catch (e) {
         console.error(`NASA FIRMS: ${e.message || e}${e.cause ? ` (${e.cause.code || e.cause.message || e.cause})` : ''}`);
       }
