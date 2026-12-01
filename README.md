@@ -37,6 +37,8 @@ coast and Kaliningrad. So the count is what the satellite sees as hot, not the n
    With `FIRMS_KEY`, a device *Rymddata Sverige* with *Heta punkter, Sverige med omnejd, per dygn (satellit)*, type
    `hotspot_count`, topic `obj/space/firms/hotspots/day`, as a graph. A function on the earlier topic
    `obj/space/firms/sweden/count` (*Brandhärdar i Sverige*) is moved to the new topic and renamed, keeping its id.
+   That needs a key that may change functions; with one that may only create them, the run says so and skips the
+   hot spots (the solar radiation still runs) until the function's `topic_read` is changed by hand.
    They are found again by their topics (and the devices by `space.place`), so it can run any number of times.
 2. Fills the history from `START` (or the last `DAYS` days) up to the latest hour the satellites have, each value with
    its own timestamp, a month at a time; the hot spots one value per whole day (at 12:00 UTC), five days at a time.
