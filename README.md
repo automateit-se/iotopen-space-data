@@ -11,9 +11,30 @@ installation, next to the ground sensors, with the same history, permissions and
 | Source | What | Resolution | Key |
 |---|---|---|---|
 | [Open-Meteo Satellite Radiation API](https://open-meteo.com/en/docs/satellite-radiation-api) | global, direct and diffuse solar radiation (W/m²), hourly, for one or more places; history from about March 2026 | a few km | none |
+| [Digital Earth Sweden](https://digitalearth.se/data/) (openEO), Sentinel-3 SLSTR | land surface temperature (°C) around each place, at each clear pass (2-4 a day when clear); since 20 Nov 2026 | 1 km | account |
+| [Digital Earth Sweden](https://digitalearth.se/data/) (openEO), Sentinel-2 | NDVI (how green, 0-1) on a field at each place, at each clear pass (every few days when clear); since 2018 | 10 m | account |
 | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/) (VIIRS NOAA-20) | hot spots in a rectangle over Sweden and parts of its neighbours: the count per day (standard processing, then near real time); the most intense one in `msg` | 375 m | free `MAP_KEY` (optional) |
 
-Solar radiation fits the energy case: the satellite's view next to the site's own solar production.
+Solar radiation fits the energy case: the satellite's view next to the site's own solar production. The land surface
+temperature is the ground's own temperature, not the air's: colder than the air on a clear night, warmer in the sun.
+NDVI follows a field through the season: up as the crop grows, down at harvest.
+
+### Digital Earth Sweden
+
+[Digital Earth Sweden](https://digitalearth.se/) (Rymdstyrelsen, RISE, AI Sweden, LTU) keeps Copernicus data over
+Sweden ready for analysis in an Open Data Cube. Its STAC catalogue is open (`https://explorer.digitalearth.se/stac`),
+the data itself is read through openEO (`https://openeo.digitalearth.se`) with an account: ask at
+info@digitalearth.se. openEO runs the process on their side and answers with one mean per area and pass:
+
+- **Land surface temperature** (`des_s3_slstr_l2lst`, Sentinel-3 SLSTR L2): the mean over 5 × 5 km around each place,
+  land only, where the product does not flag cloud (`confidence_in` bit 14 for cloud, bit 3 for land). It came close
+  to the air temperature in tests (-4.7 °C on the ground against -4.4 °C in the air on a clear evening in Tyresö).
+- **NDVI** (`s2_msi_l2a`, Sentinel-2 L2A): (B08 - B04) / (B08 + B04) over 300 × 300 m, masked by the scene
+  classification (no data, saturated, cloud shadow, cloud, cirrus). Pick a field: in the example the nearest one that
+  is all arable land in Naturvårdsverket's land cover (NMD 2018, also in Digital Earth Sweden).
+
+The data is CC BY 4.0: name *Digital Earth Sweden* and *Copernicus Sentinel* where it is shown. A question takes one to
+two minutes on their side, so a run asks only at the hours in `DES_HOURS` (or with `--des`).
 
 ### What the hot spots are
 
@@ -37,6 +58,11 @@ coast and Kaliningrad. So the count is what the satellite sees as hot, not the n
    With `FIRMS_KEY`, a device *Rymddata Sverige* with *Heta punkter, Sverige med omnejd, per dygn (satellit)*, type
    `hotspot_count`, topic `obj/space/firms/hotspots/day`, as a graph. A function on the earlier topic
    `obj/space/firms/sweden/count` (*Brandhärdar i Sverige*) is moved to the new topic and renamed, keeping its id.
+   With `DES_USER`, *Markytans temperatur &lt;place&gt; (satellit)* (type `temperature`, `°C`, topic
+   `obj/space/<place>/lst`) per place, in one graph *Markytans temperatur, Tyresö och Hunnebostrand (satellit)*;
+   and with `FIELDS`, *Grönska (NDVI) åker vid &lt;place&gt; (satellit)* (type `ndvi`, 0-1, topic
+   `obj/space/<place>/ndvi_field`) per field, in one graph. The values are sparse (clear passes only), so dots
+   (*Visa som: Punkter*, dashboard 0.27.0) show them better than a line.
    They are found again by their topics (and the devices by `space.place`), so it can run any number of times.
 2. Fills the history from `START` (or the last `DAYS` days) up to the latest hour the satellites have, each value with
    its own timestamp, a month at a time; the hot spots one value per whole day (at 12:00 UTC), five days at a time.
@@ -64,6 +90,10 @@ IOT_KEY=<api key> IID=<installation id> SITES="Tyresö:59.244:18.229;Hunnebostra
 | `START` | | the first day of the history, `YYYY-MM-DD` (Open-Meteo's satellite archive starts about March 2026) |
 | `DAYS` | 7 | days of history when `START` is not set (0-400) |
 | `FIRMS_KEY` | | NASA FIRMS `MAP_KEY`: [ask for one](https://firms.modaps.eosdis.nasa.gov/api/map_key/), it comes by e-mail |
+| `DES_USER`, `DES_PASSWORD` | | a Digital Earth Sweden account: land surface temperature at each place, NDVI on each field |
+| `FIELDS` | | the fields for NDVI, `name:latitude:longitude` separated by `;`, the name that of a place in `SITES` |
+| `DES_HOURS` | `0,6,12,18` | the UTC hours a run also asks Digital Earth Sweden; `--des` asks now |
+| `DES_URL` | `https://openeo.digitalearth.se` | the openEO server |
 | `LYNX` | `https://lynx.iotopen.se` | the IoT Open server |
 
 `--loop` keeps it running and fetches every hour.
