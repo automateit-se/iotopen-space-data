@@ -3,6 +3,8 @@
 //
 //  - Solinstrålning från vädersatelliter (Open-Meteo Satellite Radiation API, ingen nyckel): global, direkt och
 //    diffus instrålning i W/m², timvis, för en eller flera platser.
+//  - Från Digital Earth Sweden (openEO, konto): markytans temperatur från Sentinel-3 (1 km) vid varje plats, och
+//    grönskan (NDVI) från Sentinel-2 (10 m) på en åker vid varje plats; ett värde per molnfri passage.
 //  - Heta punkter från NASA FIRMS (VIIRS NOAA-20, 375 m; gratis MAP_KEY): antal per dygn i en rektangel över Sverige
 //    med omnejd, den intensivaste i msg. Mest industri (stålverk, smältverk, cementfabriker), och bränder.
 //
@@ -19,6 +21,11 @@ const LYNX = (env.LYNX || 'https://lynx.iotopen.se').replace(/\/$/, '');
 const KEY = env.IOT_KEY;
 const IID = Number(env.IID);
 const FIRMS_KEY = env.FIRMS_KEY || '';
+const DES_URL = (env.DES_URL || 'https://openeo.digitalearth.se').replace(/\/$/, '');
+const DES_USER = env.DES_USER || '';
+const DES_PASSWORD = env.DES_PASSWORD || '';
+// the UTC hours a run also asks Digital Earth Sweden (each question takes a minute or two on their side)
+const DES_HOURS = String(env.DES_HOURS ?? '0,6,12,18').split(',').map(Number).filter(Number.isInteger);
 const SWEDEN = '10.5,55.0,24.5,69.5'; // väst, syd, öst, nord
 const DAY = 86400;
 if (!KEY || !IID) {
@@ -32,7 +39,21 @@ const nowS = () => Math.floor(Date.now() / 1000);
 
 /** The places: SITES="Name:lat:lon;Name:lat:lon", or PLACE/LAT/LON. */
 export function sites(e = env) {
-  const list = String(e.SITES || '')
+  const list = places(e.SITES);
+  const out = list.length ? list : [{ name: e.PLACE || 'Jönköping', lat: Number(e.LAT ?? 57.78), lon: Number(e.LON ?? 14.16) }];
+  for (const s of out) if (!s.name || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) throw new Error(`Platsen går inte att läsa: ${JSON.stringify(s)}`);
+  return out;
+}
+
+/** The fields for NDVI: FIELDS="Name:lat:lon;…", the name that of a place in SITES. */
+export function fields(e = env) {
+  const out = places(e.FIELDS);
+  for (const s of out) if (!s.name || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) throw new Error(`Åkern går inte att läsa: ${JSON.stringify(s)}`);
+  return out;
+}
+
+function places(text) {
+  return String(text || '')
     .split(';')
     .map((s) => s.trim())
     .filter(Boolean)
@@ -40,9 +61,6 @@ export function sites(e = env) {
       const [name, lat, lon] = s.split(':');
       return { name: name.trim(), lat: Number(lat), lon: Number(lon) };
     });
-  const out = list.length ? list : [{ name: e.PLACE || 'Jönköping', lat: Number(e.LAT ?? 57.78), lon: Number(e.LON ?? 14.16) }];
-  for (const s of out) if (!s.name || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) throw new Error(`Platsen går inte att läsa: ${JSON.stringify(s)}`);
-  return out;
 }
 
 /** The first day of the history (unix seconds, 00:00 UTC): START, else DAYS days back. */
@@ -60,6 +78,8 @@ const RADIATION = [
 // one colour per place (in SITES order), the same in every graph, readable on light and dark backgrounds
 const PLACE_COLORS = ['#f59e0b', '#38bdf8', '#a78bfa', '#4ade80', '#f472b6', '#f87171'];
 const and = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} och ${names.at(-1)}`);
+const lstTopic = (p) => `obj/space/${slug(p.name)}/lst`;
+const ndviTopic = (c) => `obj/space/${slug(c.name)}/ndvi_field`;
 const HOT_TOPIC = 'obj/space/firms/hotspots/day'; // one value per whole day (UTC), at 12:00
 const OLD_FIRE_TOPIC = 'obj/space/firms/sweden/count'; // before: days, then the last 24 h every hour
 const HOT_META = {
@@ -97,7 +117,7 @@ async function device(devices, place, meta) {
 }
 
 /** The devices and functions, made the first time (found again by their topics). */
-async function ensureObjects(places) {
+async function ensureObjects(places, crops = []) {
   const devices = await api('GET', `/devicex/${IID}`);
   const fns = await api('GET', `/functionx/${IID}`);
   const want = [];
@@ -120,17 +140,60 @@ async function ensureObjects(places) {
         },
       });
     }
+    if (DES_USER) {
+      want.push({
+        dev,
+        topic: lstTopic(p),
+        type: 'temperature',
+        meta: {
+          name: `Markytans temperatur ${p.name} (satellit)`,
+          unit: '°C',
+          format: '%.1f °C',
+          description: 'Markytans temperatur sedd från Sentinel-3 (SLSTR, 1 km), medel över 5 × 5 km land runt platsen, vid molnfria passager. Kallare än luften en klar natt, varmare i sol. Digital Earth Sweden, CC BY 4.0.',
+          'dashboard.chart': `Markytans temperatur, ${together} (satellit)`,
+          'dashboard.color': PLACE_COLORS[i % PLACE_COLORS.length],
+        },
+      });
+    }
   }
+  if (DES_USER) {
+    const crop = and(crops.map((c) => c.name));
+    for (const c of crops) {
+      const i = Math.max(0, places.findIndex((p) => p.name === c.name));
+      const dev = await device(devices, slug(c.name), { name: `Rymddata ${c.name}`, latitude: String(c.lat), longitude: String(c.lon) });
+      want.push({
+        dev,
+        topic: ndviTopic(c),
+        type: 'ndvi',
+        meta: {
+          name: `Grönska (NDVI) åker vid ${c.name} (satellit)`,
+          format: '%.2f',
+          min: '0',
+          max: '1',
+          description: `Hur grön åkern är (NDVI, 0-1) från Sentinel-2 (10 m), medel över 300 × 300 m kring ${c.lat}, ${c.lon}, vid molnfria passager. Digital Earth Sweden, CC BY 4.0.`,
+          'dashboard.chart': `Grönska (NDVI), åkrar vid ${crop} (satellit)`,
+          'dashboard.color': PLACE_COLORS[i % PLACE_COLORS.length],
+        },
+      });
+    }
+  }
+  let hot = !!FIRMS_KEY;
   if (FIRMS_KEY) {
     const dev = await device(devices, 'sverige', { name: 'Rymddata Sverige', 'space.source': 'NASA FIRMS VIIRS NOAA-20' });
     // the function from before the topic change gets the new topic and name, keeping its id (and the dashboard's widget)
     const old = fns.find((f) => f.meta?.topic_read === OLD_FIRE_TOPIC);
     if (old && !fns.some((f) => f.meta?.topic_read === HOT_TOPIC)) {
-      const f = await api('PUT', `/functionx/${IID}/${old.id}`, { ...old, type: 'hotspot_count', meta: { ...old.meta, ...HOT_META, topic_read: HOT_TOPIC } });
-      Object.assign(old, f);
-      console.log(`flyttade funktionen ${f.meta.name} (${f.id}) till ${HOT_TOPIC}`);
+      try {
+        const f = await api('PUT', `/functionx/${IID}/${old.id}`, { ...old, type: 'hotspot_count', meta: { ...old.meta, ...HOT_META, topic_read: HOT_TOPIC } });
+        Object.assign(old, f);
+        console.log(`flyttade funktionen ${f.meta.name} (${f.id}) till ${HOT_TOPIC}`);
+      } catch (e) {
+        // e.g. a key that may create functions but not change them: no second function, and no hot spots, until it is moved
+        console.error(`Funktionen ${old.id} kunde inte flyttas till ${HOT_TOPIC} (${e.message}). Ändra dess topic_read till ${HOT_TOPIC} i IoT Open, eller ge API-nyckeln rätt att ändra funktioner. Heta punkter hoppas över tills dess.`);
+        hot = false;
+      }
     }
-    want.push({ dev, topic: HOT_TOPIC, type: 'hotspot_count', meta: HOT_META });
+    if (hot) want.push({ dev, topic: HOT_TOPIC, type: 'hotspot_count', meta: HOT_META });
   }
   for (const w of want) {
     if (fns.some((f) => f.meta?.topic_read === w.topic)) continue;
@@ -138,6 +201,7 @@ async function ensureObjects(places) {
     fns.push(f);
     console.log(`skapade funktionen ${f.meta.name} (${f.id})`);
   }
+  return { hot };
 }
 
 /** The latest time each topic has a value in IoT Open (so only newer values are sent). */
@@ -262,13 +326,144 @@ export async function hotspots(from, since) {
   return out;
 }
 
+// ---- Digital Earth Sweden (openEO) -------------------------------------------------------------------------
+// openEO runs the process on their side and answers with the mean over each area per acquisition. The answer
+// (JSON) has no times, so they are asked for in a second process (dimension_labels) on the same cube.
+
+/** A square around a point, `km` wide, as a GeoJSON polygon. */
+export function square(lat, lon, km) {
+  const dLat = km / 111.32 / 2;
+  const dLon = km / (111.32 * Math.cos((lat * Math.PI) / 180)) / 2;
+  const r = (v) => Math.round(v * 1e6) / 1e6;
+  return { type: 'Polygon', coordinates: [[[r(lon - dLon), r(lat - dLat)], [r(lon + dLon), r(lat - dLat)], [r(lon + dLon), r(lat + dLat)], [r(lon - dLon), r(lat + dLat)], [r(lon - dLon), r(lat - dLat)]]] };
+}
+
+/** The bounding box of polygons, a little larger. */
+export function extentOf(polys, pad = 0.01) {
+  const pts = polys.flatMap((g) => g.coordinates[0]);
+  return { west: Math.min(...pts.map((p) => p[0])) - pad, east: Math.max(...pts.map((p) => p[0])) + pad, south: Math.min(...pts.map((p) => p[1])) - pad, north: Math.max(...pts.map((p) => p[1])) + pad };
+}
+
+const band = (from, index) => ({ process_id: 'reduce_dimension', arguments: { data: { from_node: from }, dimension: 'bands', reducer: { process_graph: { a: { process_id: 'array_element', arguments: { data: { from_parameter: 'data' }, index }, result: true } } } } });
+/** "bit `n` of x is `v`" as a process graph (x / 2^n, floor, mod 2). */
+const bitIs = (n, v, k) => ({
+  [`d${k}`]: { process_id: 'divide', arguments: { x: { from_parameter: 'x' }, y: 2 ** n } },
+  [`f${k}`]: { process_id: 'floor', arguments: { x: { from_node: `d${k}` } } },
+  [`m${k}`]: { process_id: 'mod', arguments: { x: { from_node: `f${k}` }, y: 2 } },
+  [`e${k}`]: { process_id: 'eq', arguments: { x: { from_node: `m${k}` }, y: v } },
+});
+const anyOf = (n) => ({ process_id: 'or', arguments: { x: { from_node: `e${n[0]}` }, y: { from_node: `e${n[1]}` } }, result: true });
+const finish = (graph, data, polys) => ({
+  values: { ...graph, out: { process_id: 'aggregate_spatial', arguments: { data: { from_node: data }, geometries: { type: 'FeatureCollection', features: polys.map((geometry) => ({ type: 'Feature', properties: {}, geometry })) }, reducer: { process_graph: { mean: { process_id: 'mean', arguments: { data: { from_parameter: 'data' } }, result: true } } } }, result: true } },
+  times: { ...graph, out: { process_id: 'dimension_labels', arguments: { data: { from_node: data }, dimension: 't' }, result: true } },
+});
+
+/**
+ * Land surface temperature (Sentinel-3 SLSTR L2, 1 km) over each polygon: LST masked where the product flags cloud
+ * (confidence_in bit 14) or not land (bit 3 clear). Values are int16 counts: K = count × 0.002 + 290.
+ */
+export function lstGraphs(polys, from, to) {
+  const graph = {
+    load: { process_id: 'load_collection', arguments: { id: 'des_s3_slstr_l2lst', bands: ['LST', 'confidence_in'], spatial_extent: extentOf(polys), temporal_extent: [from, to] } },
+    lst: band('load', 0),
+    conf: band('load', 1),
+    bad: { process_id: 'apply', arguments: { data: { from_node: 'conf' }, process: { process_graph: { ...bitIs(14, 1, 1), ...bitIs(3, 0, 2), o: anyOf([1, 2]) } } } },
+    masked: { process_id: 'mask', arguments: { data: { from_node: 'lst' }, mask: { from_node: 'bad' } } },
+  };
+  return finish(graph, 'masked', polys);
+}
+
+/**
+ * NDVI (Sentinel-2 L2A, 10 m) over one polygon, masked where the scene classification (20 m, resampled) says no
+ * data, saturated, cloud shadow, cloud or cirrus (SCL 0, 1, 3, 8, 9, 10).
+ */
+export function ndviGraphs(poly, from, to) {
+  const ext = extentOf([poly], 0.005);
+  const eqs = [0, 1, 3, 8, 9, 10];
+  const scl = Object.fromEntries(eqs.flatMap((v, k) => [[`e${k}`, { process_id: 'eq', arguments: { x: { from_parameter: 'x' }, y: v } }]]));
+  let last = 'e0';
+  eqs.slice(1).forEach((_, k) => {
+    const id = `o${k}`;
+    scl[id] = { process_id: 'or', arguments: { x: { from_node: last }, y: { from_node: `e${k + 1}` } } };
+    last = id;
+  });
+  scl[last].result = true;
+  const graph = {
+    load: { process_id: 'load_collection', arguments: { id: 's2_msi_l2a', bands: ['b04', 'b08'], spatial_extent: ext, temporal_extent: [from, to] } },
+    loadscl: { process_id: 'load_collection', arguments: { id: 's2_msi_l2a', bands: ['scl'], spatial_extent: ext, temporal_extent: [from, to] } },
+    scl10: { process_id: 'resample_cube_spatial', arguments: { data: { from_node: 'loadscl' }, target: { from_node: 'load' }, method: 'near' } },
+    sclband: band('scl10', 0),
+    bad: { process_id: 'apply', arguments: { data: { from_node: 'sclband' }, process: { process_graph: scl } } },
+    ndvi: { process_id: 'ndvi', arguments: { data: { from_node: 'load' }, nir: 'b08', red: 'b04' } },
+    masked: { process_id: 'mask', arguments: { data: { from_node: 'ndvi' }, mask: { from_node: 'bad' } } },
+  };
+  return finish(graph, 'masked', [poly]);
+}
+
+/** Pairs the times with each polygon's values: [[{ timestamp, value }, …] per polygon], empty values left out. */
+export function series(times, answer) {
+  const rows = answer?.data || [];
+  return rows.map((row) => {
+    const vals = Array.isArray(row[0]) ? row[0] : row; // [geometry][bands?][t]
+    return times
+      .map((t, k) => ({ timestamp: Math.floor(Date.parse(t) / 1000), value: vals[k] === null ? NaN : Number(vals[k]) }))
+      .filter((v) => Number.isFinite(v.timestamp) && Number.isFinite(v.value)); // "NaN": nothing clear there then
+  });
+}
+
+let desToken = '';
+async function desRun(process_graph) {
+  if (!desToken) {
+    const r = await fetch(`${DES_URL}/credentials/basic`, { headers: { Authorization: `Basic ${Buffer.from(`${DES_USER}:${DES_PASSWORD}`).toString('base64')}` }, signal: AbortSignal.timeout(60000) });
+    if (!r.ok) throw new Error(`inloggningen nekades (HTTP ${r.status})`);
+    desToken = (await r.json()).access_token;
+  }
+  for (let i = 0; ; i++) {
+    const r = await fetch(`${DES_URL}/result`, { method: 'POST', headers: { Authorization: `Bearer basic//${desToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ process: { process_graph } }), signal: AbortSignal.timeout(280000) }).catch((e) => e);
+    if (r instanceof Response && r.ok) return r.json();
+    const why = r instanceof Response ? `HTTP ${r.status} ${(await r.text()).slice(0, 200)}` : String(r.cause?.code || r.message || r);
+    if (i >= 1 || (r instanceof Response && r.status < 500)) throw new Error(why);
+    await new Promise((res) => setTimeout(res, 10000));
+  }
+}
+async function desSeries({ values, times }) {
+  const answer = await desRun(values);
+  return series(await desRun(times), answer);
+}
+
+/** Land surface temperature since each place's latest value (from `from`), in °C with one decimal. */
+export async function lst(places, from, since) {
+  const first = Math.min(...places.map((p) => Math.max(from, since[lstTopic(p)] || 0)));
+  const polys = places.map((p) => square(p.lat, p.lon, 5));
+  const per = await desSeries(lstGraphs(polys, new Date(first * 1000).toISOString(), new Date().toISOString()));
+  return places.flatMap((p, i) =>
+    (per[i] || []).filter((v) => v.timestamp > Math.max(from, since[lstTopic(p)] || 0)).map((v) => ({ topic: lstTopic(p), timestamp: v.timestamp, value: Math.round((v.value * 0.002 + 290 - 273.15) * 10) / 10 })),
+  );
+}
+
+/** NDVI on each field since its latest value (from `from`), a month at a time (a question must end within minutes). */
+export async function ndvi(crops, from, since) {
+  const out = [];
+  for (const c of crops) {
+    const poly = square(c.lat, c.lon, 0.3);
+    const after = Math.max(from, since[ndviTopic(c)] || 0);
+    for (let a = after; a < nowS(); a += 31 * DAY) {
+      const b = Math.min(a + 31 * DAY, nowS());
+      const [vals] = await desSeries(ndviGraphs(poly, new Date(a * 1000).toISOString(), new Date(b * 1000).toISOString()));
+      for (const v of vals || []) if (v.timestamp > after) out.push({ topic: ndviTopic(c), timestamp: v.timestamp, value: Math.round(v.value * 100) / 100 });
+    }
+  }
+  return out;
+}
+
 // ---- once / loop --------------------------------------------------------------------------------------------
 
 async function once() {
   const places = sites();
+  const crops = fields();
   const from = startDay();
   const inst = await api('GET', `/installation/${IID}`);
-  await ensureObjects(places);
+  const { hot } = await ensureObjects(places, crops);
   const since = await latest();
   const client = await mqtt(inst.client_id);
   try {
@@ -281,7 +476,32 @@ async function once() {
       }
       console.log(`solinstrålning ${p.name}: ${fresh.length} nya värden (${values.length} hämtade från ${ymd(from)})`);
     }
-    if (FIRMS_KEY) {
+    if (DES_USER && (DES_HOURS.includes(new Date().getUTCHours()) || process.argv.includes('--des'))) {
+      const send = async (list) => {
+        for (const v of list.sort((a, b) => a.timestamp - b.timestamp)) {
+          client.publish(v.topic, v.value, v.timestamp);
+          await new Promise((r) => setTimeout(r, 5));
+        }
+      };
+      const why = (e) => `${e.message || e}${e.cause ? ` (${e.cause.code || e.cause.message || e.cause})` : ''}`;
+      try {
+        const list = await lst(places, from, since);
+        await send(list);
+        console.log(`markytans temperatur: ${list.length} nya molnfria passager`);
+      } catch (e) {
+        console.error(`Digital Earth Sweden, markytans temperatur: ${why(e)}`);
+      }
+      if (crops.length) {
+        try {
+          const list = await ndvi(crops, from, since);
+          await send(list);
+          console.log(`grönska (NDVI) på ${crops.length} åkrar: ${list.length} nya molnfria passager`);
+        } catch (e) {
+          console.error(`Digital Earth Sweden, grönska (NDVI): ${why(e)}`);
+        }
+      }
+    }
+    if (hot) {
       try {
         const list = await hotspots(from, since[HOT_TOPIC] || 0);
         for (const f of list) {
