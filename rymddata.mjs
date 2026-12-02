@@ -177,16 +177,23 @@ async function ensureObjects(places, crops = []) {
       });
     }
   }
+  let hot = !!FIRMS_KEY;
   if (FIRMS_KEY) {
     const dev = await device(devices, 'sverige', { name: 'Rymddata Sverige', 'space.source': 'NASA FIRMS VIIRS NOAA-20' });
     // the function from before the topic change gets the new topic and name, keeping its id (and the dashboard's widget)
     const old = fns.find((f) => f.meta?.topic_read === OLD_FIRE_TOPIC);
     if (old && !fns.some((f) => f.meta?.topic_read === HOT_TOPIC)) {
-      const f = await api('PUT', `/functionx/${IID}/${old.id}`, { ...old, type: 'hotspot_count', meta: { ...old.meta, ...HOT_META, topic_read: HOT_TOPIC } });
-      Object.assign(old, f);
-      console.log(`flyttade funktionen ${f.meta.name} (${f.id}) till ${HOT_TOPIC}`);
+      try {
+        const f = await api('PUT', `/functionx/${IID}/${old.id}`, { ...old, type: 'hotspot_count', meta: { ...old.meta, ...HOT_META, topic_read: HOT_TOPIC } });
+        Object.assign(old, f);
+        console.log(`flyttade funktionen ${f.meta.name} (${f.id}) till ${HOT_TOPIC}`);
+      } catch (e) {
+        // e.g. a key that may create functions but not change them: no second function, and no hot spots, until it is moved
+        console.error(`Funktionen ${old.id} kunde inte flyttas till ${HOT_TOPIC} (${e.message}). Ändra dess topic_read till ${HOT_TOPIC} i IoT Open, eller ge API-nyckeln rätt att ändra funktioner. Heta punkter hoppas över tills dess.`);
+        hot = false;
+      }
     }
-    want.push({ dev, topic: HOT_TOPIC, type: 'hotspot_count', meta: HOT_META });
+    if (hot) want.push({ dev, topic: HOT_TOPIC, type: 'hotspot_count', meta: HOT_META });
   }
   for (const w of want) {
     if (fns.some((f) => f.meta?.topic_read === w.topic)) continue;
@@ -194,6 +201,7 @@ async function ensureObjects(places, crops = []) {
     fns.push(f);
     console.log(`skapade funktionen ${f.meta.name} (${f.id})`);
   }
+  return { hot };
 }
 
 /** The latest time each topic has a value in IoT Open (so only newer values are sent). */
@@ -455,7 +463,7 @@ async function once() {
   const crops = fields();
   const from = startDay();
   const inst = await api('GET', `/installation/${IID}`);
-  await ensureObjects(places, crops);
+  const { hot } = await ensureObjects(places, crops);
   const since = await latest();
   const client = await mqtt(inst.client_id);
   try {
@@ -493,7 +501,7 @@ async function once() {
         }
       }
     }
-    if (FIRMS_KEY) {
+    if (hot) {
       try {
         const list = await hotspots(from, since[HOT_TOPIC] || 0);
         for (const f of list) {

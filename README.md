@@ -58,6 +58,8 @@ coast and Kaliningrad. So the count is what the satellite sees as hot, not the n
    With `FIRMS_KEY`, a device *Rymddata Sverige* with *Heta punkter, Sverige med omnejd, per dygn (satellit)*, type
    `hotspot_count`, topic `obj/space/firms/hotspots/day`, as a graph. A function on the earlier topic
    `obj/space/firms/sweden/count` (*Brandhärdar i Sverige*) is moved to the new topic and renamed, keeping its id.
+   That needs a key that may change functions; with one that may only create them, the run says so and skips the
+   hot spots (the solar radiation still runs) until the function's `topic_read` is changed by hand.
    With `DES_USER`, *Markytans temperatur &lt;place&gt; (satellit)* (type `temperature`, `°C`, topic
    `obj/space/<place>/lst`) per place, in one graph *Markytans temperatur, Tyresö och Hunnebostrand (satellit)*;
    and with `FIELDS`, *Grönska (NDVI) åker vid &lt;place&gt; (satellit)* (type `ndvi`, 0-1, topic
